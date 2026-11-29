@@ -75,3 +75,4 @@ def roll_mackerel_dice(sides: int = 20, bias: BiasType = "높은 수") -> Macker
         prob_percent=prob_percent,
         weights=weights,
     )
+    

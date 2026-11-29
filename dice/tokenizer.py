@@ -111,7 +111,11 @@ class Tokenizer:
 
         start = self.pos
 
-        if ch in ("d", "D"):
+        if ch in ("d", "D", "ㅇ", "ㄷ"):
+            self.advance()
+            return Token(TokenType.D, "d", start)
+
+        if ch == "디":
             self.advance()
             return Token(TokenType.D, "d", start)
 
