@@ -195,6 +195,62 @@ class DeckCog(commands.Cog, name="카드 덱"):
 
         return choices[:25]
 
+    async def other_deck_cards_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        """사용자의 덱(현재 덱 및 다른 덱)에 등록되어 있는 카드들을 자동완성 목록으로 제공합니다."""
+        decks = deck_manager.get_all_decks(interaction.user.id)
+        if not decks:
+            return []
+
+        active_name = deck_manager.get_active_deck_name(interaction.user.id)
+        # 쉼표로 여러 개를 입력 중일 수 있으므로 마지막 입력 단어 기준 필터링
+        sub_current = current.split(",")[-1].strip() if "," in current else current.strip()
+        lowered = sub_current.lower()
+
+        # 카드 정보 수집 (card_name -> list of (cost, desc, deck_name))
+        card_info_map: dict[str, list[tuple[int, str, str]]] = {}
+
+        # 1. 다른 덱 카드 수집
+        for d_name, d in decks.items():
+            if d_name == active_name:
+                continue
+            for card in d.original_cards:
+                entries = card_info_map.setdefault(card.name, [])
+                if not any(c == card.cost and deck_n == d_name for c, _, deck_n in entries):
+                    entries.append((card.cost, card.description, d_name))
+
+        # 2. 현재 활성 덱 카드 수집 (동일한 덱이어도 자동완성 지원)
+        active_deck = decks.get(active_name)
+        if active_deck:
+            for card in active_deck.original_cards:
+                entries = card_info_map.setdefault(card.name, [])
+                if not any(c == card.cost and deck_n == active_name for c, _, deck_n in entries):
+                    entries.append((card.cost, card.description, active_name))
+
+        choices = []
+        for c_name, entries in card_info_map.items():
+            if not lowered or lowered in c_name.lower():
+                for c_cost, c_desc, d_name in entries:
+                    tag = f"[{d_name}]" if d_name != active_name else f"[{d_name} (현재 덱)]"
+                    label = f"{c_name} (코스트 {c_cost}) {tag}"
+                    if len(label) > 100:
+                        label = f"{label[:97]}..."
+
+                    # 쉼표 구분 입력 지원
+                    if "," in current:
+                        prefix = current.rsplit(",", 1)[0]
+                        fill_value = f"{prefix}, {c_name}"
+                    else:
+                        fill_value = c_name
+
+                    if len(fill_value) <= 100:
+                        choices.append(app_commands.Choice(name=label, value=fill_value))
+
+        return choices[:25]
+
+
+
 
     # --- 슬래시 명령어 ---
 
@@ -386,10 +442,11 @@ class DeckCog(commands.Cog, name="카드 덱"):
     )
     @app_commands.describe(
         이름="추가할 카드 이름 목록 (쉼표 구분, 예: 불꽃, 얼음, 번개)",
-        코스트="각 카드의 소모 코스트 목록 (쉼표 구분, 예: 1, 2, 3 / 생략 시 0)",
-        설명="각 카드의 설명 목록 (쉼표 구분, 예: 불꽃 발사, 얼림 / 생략 시 없음)",
+        코스트="각 카드의 소모 코스트 목록 (쉼표 구분, 예: 1, 2, 3 / 생략 시 0 또는 다른 덱의 코스트)",
+        설명="각 카드의 설명 목록 (쉼표 구분, 예: 불꽃 발사, 얼림 / 생략 시 없음 또는 다른 덱의 설명)",
         비밀="나에게만 결과를 표시할지 여부 (기본값: False, 공개)",
     )
+    @app_commands.autocomplete(이름=other_deck_cards_autocomplete)
     async def add_card(
         self,
         interaction: discord.Interaction,
@@ -399,7 +456,13 @@ class DeckCog(commands.Cog, name="카드 덱"):
         비밀: bool = False,
     ):
         deck = deck_manager.get_or_create_deck(interaction.user.id)
-        raw_names = [n.strip() for n in 이름.split(",") if n.strip()]
+        # 카드 이름 목록 파싱
+        # 규칙: 쉼표(,)를 통한 다중 카드 입력은 카드 '이름'만 있을 때(즉, 코스트와 설명이 모두 생략되었을 때)에만 작동
+        # 코스트나 설명이 함께 입력되어 있다면 이름에 포함된 쉼표도 단순 텍스트로 보거나 단일 카드 추가로 처리하여 1장으로 등록합니다.
+        if 코스트.strip() or 설명.strip():
+            raw_names = [이름.strip()] if 이름.strip() else []
+        else:
+            raw_names = [n.strip() for n in 이름.split(",") if n.strip()]
 
         if not raw_names:
             await interaction.response.send_message(
@@ -416,28 +479,44 @@ class DeckCog(commands.Cog, name="카드 덱"):
             )
             return
 
-        raw_costs = [c.strip() for c in 코스트.split(",") if c.strip()] if 코스트 else []
-        raw_descs = [d.strip() for d in 설명.split(",") if d.strip()] if 설명 else []
+        # 다른 덱 및 현재 덱에 이미 존재하는 카드 정보 미리 조회 (생략 시 기본값으로 복사하기 위함)
+        all_user_decks = deck_manager.get_all_decks(interaction.user.id)
+        other_cards_lookup: dict[str, tuple[int, str]] = {}
+        for d_name, other_d in all_user_decks.items():
+            for card in other_d.original_cards:
+                if card.name not in other_cards_lookup:
+                    other_cards_lookup[card.name] = (card.cost, card.description)
 
-        # 이름 개수 N을 기준으로 코스트와 설명 정렬 및 보정
         n_cards = len(raw_names)
         parsed_costs: list[int] = []
-        for i in range(n_cards):
-            if i < len(raw_costs):
+        parsed_descs: list[str] = []
+
+        if n_cards == 1 and (코스트.strip() or 설명.strip()):
+            # 단일 카드이면서 코스트나 설명이 입력된 경우
+            if 코스트.strip():
                 try:
-                    c_val = int(raw_costs[i])
+                    c_val = int(코스트.strip())
                     parsed_costs.append(max(0, c_val))
                 except ValueError:
-                    parsed_costs.append(0)
+                    default_cost = other_cards_lookup.get(raw_names[0], (0, ""))[0]
+                    parsed_costs.append(default_cost)
             else:
-                parsed_costs.append(0)
+                default_cost = other_cards_lookup.get(raw_names[0], (0, ""))[0]
+                parsed_costs.append(default_cost)
 
-        parsed_descs: list[str] = []
-        for i in range(n_cards):
-            if i < len(raw_descs):
-                parsed_descs.append(raw_descs[i])
+            if 설명.strip():
+                parsed_descs.append(설명.strip())
             else:
-                parsed_descs.append("")
+                default_desc = other_cards_lookup.get(raw_names[0], (0, ""))[1]
+                parsed_descs.append(default_desc)
+        else:
+            # 카드 '이름'만 있을 때 (여러 장 쉼표 입력 포함): 기존 정보가 있으면 상속, 없으면 0 / ""
+            for c_name in raw_names:
+                default_cost, default_desc = other_cards_lookup.get(c_name, (0, ""))
+                parsed_costs.append(default_cost)
+                parsed_descs.append(default_desc)
+
+
 
         added_cards: list[Card] = []
         for i in range(min(n_cards, available_slots)):
