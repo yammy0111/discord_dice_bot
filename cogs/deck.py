@@ -1249,23 +1249,27 @@ class DeckCog(commands.Cog, name="카드 덱"):
                 )
 
 
-    @app_commands.command(name="덱확인", description="현재 내 덱에 남은 카드 목록과 장수를 확인합니다.")
+    @app_commands.command(name="덱확인", description="현재 덱에 남은 카드 목록과 장수를 확인합니다.")
     @app_commands.describe(
+        대상="덱을 확인할 플레이어 (기본값: 본인)",
         상세="카드의 상세 설명(효과)을 함께 표시할지 여부 (기본값: False, 비표시)",
         비밀="나에게만 덱 정보를 표시할지 여부 (기본값: False, 공개)",
     )
     async def check_deck(
         self,
         interaction: discord.Interaction,
+        대상: discord.User | None = None,
         상세: bool = False,
         비밀: bool = False,
     ):
-        deck = deck_manager.get_deck(interaction.user.id)
+        target_user = 대상 if 대상 is not None else interaction.user
+        deck = deck_manager.get_deck(target_user.id)
         if not deck or not deck.original_cards:
-            await interaction.response.send_message(
-                "[안내] 덱이 비어 있습니다. 먼저 '/카드추가'로 카드를 넣어주세요.",
-                ephemeral=True,
-            )
+            if target_user.id == interaction.user.id:
+                msg = "[안내] 덱이 비어 있습니다. 먼저 '/카드추가'로 카드를 넣어주세요."
+            else:
+                msg = f"[안내] {target_user.mention}님의 생성되거나 등록된 덱이 없습니다."
+            await interaction.response.send_message(msg, ephemeral=True)
             return
 
         cards = deck.current_deck()
@@ -1295,7 +1299,7 @@ class DeckCog(commands.Cog, name="카드 덱"):
             orig_display += f"\n\n외 {len(orig_cards) - display_limit}장..."
 
         embed = discord.Embed(
-            title=f"{interaction.user.display_name}님의 덱 정보",
+            title=f"{target_user.display_name}님의 덱 정보",
             color=discord.Color.green(),
         )
         embed.add_field(
